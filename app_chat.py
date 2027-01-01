@@ -1,8 +1,8 @@
+import uuid
+
 import streamlit as st
-import time
 
 from rag import RagService
-import config_data as config
 
 
 # Page title
@@ -20,13 +20,25 @@ if "messages" not in st.session_state:
         }
     ]
 
+# Give each browser session its own history, so users do not see each other's chats
+if "session_id" not in st.session_state:
+    st.session_state["session_id"] = uuid.uuid4().hex
+
 # Store RAG service instance in session state
 if "rag_service" not in st.session_state:
     st.session_state["rag_service"] = RagService()
 
+
+def show_sources(sources):
+    if sources:
+        st.caption("Retrieved from: " + ", ".join(sources))
+
+
 # Display chat history
 for message in st.session_state["messages"]:
-    st.chat_message(message["role"]).write(message["content"])
+    with st.chat_message(message["role"]):
+        st.write(message["content"])
+        show_sources(message.get("sources"))
 
 # User input box
 user_prompt = st.chat_input()
@@ -38,38 +50,24 @@ if user_prompt:
         {"role": "user", "content": user_prompt}
     )
 
-    response_chunks = []
+    sources = []
 
-    with st.spinner("AI is thinking..."):
-        # Direct output example
-        # response = st.session_state["rag_service"].chain.invoke(
-        #     {"input": user_prompt},
-        #     config.session_config
-        # )
-        #
-        # st.chat_message("assistant").write(response)
-        # st.session_state["messages"].append(
-        #     {"role": "assistant", "content": response}
-        # )
+    def answer_stream():
+        """Yield the answer as it arrives and collect the source file names."""
+        session_config = {"configurable": {"session_id": st.session_state["session_id"]}}
+        for chunk in st.session_state["rag_service"].chain.stream({"input": user_prompt}, session_config):
+            for doc in chunk.get("docs", []):
+                source = doc.metadata.get("source", "unknown file")
+                if source not in sources:
+                    sources.append(source)
+            if "answer" in chunk:
+                yield chunk["answer"]
 
-        # Streaming output
-        response_stream = st.session_state["rag_service"].chain.stream(
-            {"input": user_prompt},
-            config.session_config
-        )
+    with st.chat_message("assistant"):
+        with st.spinner("AI is thinking..."):
+            answer = st.write_stream(answer_stream())
+        show_sources(sources)
 
-        def capture_stream(generator, cache):
-            for chunk in generator:
-                cache.append(chunk)
-                yield chunk
-
-        st.chat_message("assistant").write_stream(
-            capture_stream(response_stream, response_chunks)
-        )
-
-        st.session_state["messages"].append(
-            {
-                "role": "assistant",
-                "content": "".join(response_chunks)
-            }
-        )
+    st.session_state["messages"].append(
+        {"role": "assistant", "content": answer, "sources": sources}
+    )

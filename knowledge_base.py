@@ -66,7 +66,7 @@ class KnowledgeBaseService(object):
         self.chroma.add_texts(        # 内容加载到向量库中
             # iterable-> list \tuple
             knowledge_chunks,
-            metadata=[metadata for _ in knowledge_chunks],
+            metadatas=[metadata for _ in knowledge_chunks],
 
         )
         save_md5(md5_hex)

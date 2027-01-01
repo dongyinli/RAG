@@ -1,20 +1,13 @@
 from langchain_core.documents import Document
 from langchain_core.output_parsers import StrOutputParser
-from langchain_core.runnables import RunnablePassthrough, RunnableWithMessageHistory, RunnableLambda
+from langchain_core.runnables import RunnablePassthrough, RunnableLambda
+from langchain_core.runnables.history import RunnableWithMessageHistory
 from file_history_store import get_history
 from vector_stores import VectorStoreService
 from langchain_community.embeddings import DashScopeEmbeddings
 import config_data as config
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_community.chat_models.tongyi import ChatTongyi
-
-
-def print_prompt(prompt):
-    print("="*20)
-    print(prompt.to_string())
-    print("="*20)
-
-    return prompt
 
 
 class RagService(object):
@@ -26,8 +19,9 @@ class RagService(object):
 
         self.prompt_template = ChatPromptTemplate.from_messages(
             [
-                ("system", "以我提供的已知参考资料为主，"
-                 "简洁和专业的回答用户问题。参考资料:{context}。"),
+                ("system", "只根据我提供的参考资料和对话历史，"
+                 "简洁和专业的回答用户问题。如果其中没有答案，"
+                 "请直接说不知道，不要编造。参考资料:{context}。"),
                 ("system", "并且我提供用户的对话历史记录，如下："),
                 MessagesPlaceholder("history"),
                 ("user", "请回答用户提问：{input}")
@@ -53,24 +47,18 @@ class RagService(object):
 
             return formatted_str
 
-        def format_for_retriever(value: dict)->str:
+        answer_chain = (
+            RunnablePassthrough.assign(context=lambda value: format_document(value["docs"]))
+            | self.prompt_template
+            | self.chat_model
+            | StrOutputParser()
+        )
 
-            return value["input"]
-
-        def format_for_prompt_template(value):
-            # {input, context, history}
-            new_value = {}
-            new_value["input"] = value["input"]["input"]
-            new_value["context"] = value["context"]
-            new_value["history"] = value["input"]["history"]
-            return new_value
-
-
+        # Returns {"docs": [...], "answer": "..."}, so the page can show where an answer came from
         chain = (
-            {
-                "input": RunnablePassthrough(),
-                "context": RunnableLambda(format_for_retriever) | retriever | format_document
-            }| RunnableLambda(format_for_prompt_template) |self.prompt_template | print_prompt |self.chat_model | StrOutputParser()
+            RunnablePassthrough.assign(docs=RunnableLambda(lambda value: value["input"]) | retriever)
+            .assign(answer=answer_chain)
+            .pick(["docs", "answer"])
         )
 
         conversation_chain = RunnableWithMessageHistory(
@@ -78,6 +66,7 @@ class RagService(object):
             get_history,
             input_messages_key="input",
             history_messages_key="history",
+            output_messages_key="answer",
         )
 
         return conversation_chain
@@ -86,9 +75,9 @@ class RagService(object):
 if __name__ == '__main__':
     session_config ={
         "configurable":{
-            "session_id":"user_001",
+            "session_id":"demo",
         }
     }
     res = RagService().chain.invoke({"input":"我之前问了什么"},session_config)
-    print(res)
+    print(res["answer"])
 
